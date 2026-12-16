@@ -3,7 +3,7 @@
 常用命令：
   eval-ppl   困惑度评测（wikitext2 或任意文本）
   prune      剪枝（wanda / magnitude），可接 --eval 直接产出剪枝后 PPL
-  quant-rtn  RTN 伪量化（从零实现），可接 --eval
+  quant-rtn  用 RTN 舍入权重并还原为浮点数，可接 --eval
   quant-gptq / quant-awq   可部署整数权重量化（需可选依赖）
   speed      前向 / 生成吞吐
   report     聚合 results/*.json 为 Markdown 对照表（可加 --plot 出 trade-off 图）
@@ -43,22 +43,22 @@ def load_pair(args):
 
 
 def add_model_args(p: argparse.ArgumentParser):
-    p.add_argument("--model", required=True, help="HF 模型 ID 或本地路径")
+    p.add_argument("--model", required=True, help="Hugging Face 模型名或本地目录")
     p.add_argument("--device", default="auto", choices=["auto", "cuda", "cpu"])
     p.add_argument("--dtype", default="auto",
                    choices=["auto", "fp32", "fp16", "bf16"])
-    p.add_argument("--trust-remote", action="store_true")
+    p.add_argument("--trust-remote", action="store_true", help="允许执行模型仓库的自定义代码，仅用于可信来源")
     p.add_argument("--seed", type=int, default=42)
 
 
 def add_eval_args(p: argparse.ArgumentParser):
     p.add_argument("--dataset", default="wikitext2",
-                   help="wikitext2[:split] 或 file:/path/to.txt")
-    p.add_argument("--seqlen", type=int, default=2048)
+                   help="默认 wikitext2。也可指定 wikitext2:train 或 file:/path/to.txt")
+    p.add_argument("--seqlen", type=int, default=2048, help="每个窗口的 token 数（默认 2048）")
     p.add_argument("--batch-size", type=int, default=4)
     p.add_argument("--max-blocks", type=int, default=None,
-                   help="限制评测块数（快速冒烟用）")
-    p.add_argument("--speed", action="store_true", help="附带生成吞吐测量")
+                   help="最多评测多少个窗口，省略时使用全部可用窗口")
+    p.add_argument("--speed", action="store_true", help="同时测量生成速度（token/s）")
 
 
 def eval_ppl_and_speed(model, tokenizer, args) -> dict:
@@ -447,15 +447,15 @@ def cmd_report_card(args):
 def main(argv=None):
     setup_logging()
     p = argparse.ArgumentParser(prog="liteforge",
-                                description="LLM 压缩-评测-部署工具箱")
+                                description="在 PyTorch 中运行语言模型剪枝、量化和评测实验。")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    sp = sub.add_parser("eval-ppl", help="困惑度评测")
+    sp = sub.add_parser("eval-ppl", help="计算模型在指定文本上的困惑度（PPL）")
     add_model_args(sp); add_eval_args(sp)
     sp.add_argument("--out", default=None)
     sp.set_defaults(fn=cmd_eval_ppl)
 
-    sp = sub.add_parser("prune", help="剪枝（wanda/magnitude/obc）")
+    sp = sub.add_parser("prune", help="按 Wanda、权重幅值或 OBC 剪枝")
     add_model_args(sp); add_eval_args(sp)
     sp.add_argument("--method", default="wanda",
                     choices=["wanda", "magnitude", "obc"])
@@ -463,109 +463,110 @@ def main(argv=None):
     sp.add_argument("--structure", default="unstructured",
                     choices=["unstructured", "2:4"])
     sp.add_argument("--sparsity-map", default=None,
-                    help="JSON：逐层稀疏度（SGMix 流程产物）")
+                    help="逐层稀疏度配置（JSON）")
     sp.add_argument("--percdamp", type=float, default=0.01,
                     help="OBC/GPTQ 的 Hessian 阻尼比例")
     sp.add_argument("--obc-mask", default="dynamic",
                     choices=["dynamic", "static"],
-                    help="dynamic=SparseGPT 块级重评分（忠实版）；static=静态预选（消融）")
+                    help="dynamic 按块更新掩码（默认），static 在补偿前固定整层掩码")
     sp.add_argument("--dry-score", default=None,
                     help="只计算 OBS 敏感度并写入该 JSON，不剪枝")
     sp.add_argument("--calib-dataset", default="wikitext2:train")
     sp.add_argument("--calib-size", type=int, default=16,
-                    help="校准批数（wanda/obc 用）")
+                    help="Wanda 和 OBC 使用的校准批数（默认 16）")
     sp.add_argument("--include", nargs="*", default=[],
-                    help="只剪名字含这些子串的层")
-    sp.add_argument("--save", default=None, help="保存剪枝后模型目录")
+                    help="仅剪枝名称包含指定字符串的层")
+    sp.add_argument("--save", default=None, help="保存剪枝后模型的目录")
     sp.add_argument("--eval", action="store_true", help="剪枝后立即评 PPL")
     sp.add_argument("--out", default=None)
     sp.set_defaults(fn=cmd_prune)
 
-    sp = sub.add_parser("quant-rtn", help="RTN 伪量化（从零实现）")
+    sp = sub.add_parser("quant-rtn", help="用 RTN 舍入权重并还原为浮点数")
     add_model_args(sp); add_eval_args(sp)
-    sp.add_argument("--bits", type=int, default=4)
-    sp.add_argument("--group-size", type=int, default=128)
+    sp.add_argument("--bits", type=int, default=4, help="量化位宽（默认 4）")
+    sp.add_argument("--group-size", type=int, default=128, help="每组权重数（默认 128）")
     sp.add_argument("--symmetric", action="store_true")
-    sp.add_argument("--eval", action="store_true")
+    sp.add_argument("--eval", action="store_true", help="量化后计算 PPL")
     sp.add_argument("--restore", action="store_true",
-                    help="评测后还原权重（内存内连续实验用）")
+                    help="在本次实验结束时恢复原始权重")
     sp.add_argument("--out", default=None)
     sp.set_defaults(fn=cmd_quant_rtn)
 
-    sp = sub.add_parser("quant-gptq", help="GPTQ（--impl scratch=自研 | lib=可部署打包）")
+    sp = sub.add_parser("quant-gptq", help="用校准数据做 GPTQ 量化")
     add_model_args(sp); add_eval_args(sp)
-    sp.add_argument("--impl", default="scratch", choices=["scratch", "lib"])
-    sp.add_argument("--bits", type=int, default=4)
-    sp.add_argument("--group-size", type=int, default=128)
+    sp.add_argument("--impl", default="scratch", choices=["scratch", "lib"],
+                    help="scratch 使用仓库中的 PyTorch 实现（默认），lib 调用外部量化库")
+    sp.add_argument("--bits", type=int, default=4, help="量化位宽（默认 4）")
+    sp.add_argument("--group-size", type=int, default=128, help="每组权重数（默认 128）")
     sp.add_argument("--percdamp", type=float, default=0.01)
     sp.add_argument("--calib-dataset", default="wikitext2:train")
     sp.add_argument("--calib-size", type=int, default=16)
     sp.add_argument("--calib-chars", type=int, default=200_000)
     sp.add_argument("--restore", action="store_true")
     sp.add_argument("--act-order", action="store_true",
-                    help="按激活对角降序处理列（官方代码特性，配 static groups）")
-    sp.add_argument("--eval", action="store_true")
+                    help="按 Hessian 对角元素从大到小处理权重列（仅 scratch）")
+    sp.add_argument("--eval", action="store_true", help="量化后计算 PPL")
     sp.add_argument("--out", default=None)
     sp.set_defaults(fn=cmd_quant_gptq)
 
     sp = sub.add_parser("quant-awq", help="AWQ（需 autoawq）")
     add_model_args(sp)
-    sp.add_argument("--bits", type=int, default=4)
-    sp.add_argument("--group-size", type=int, default=128)
+    sp.add_argument("--bits", type=int, default=4, help="量化位宽（默认 4）")
+    sp.add_argument("--group-size", type=int, default=128, help="每组权重数（默认 128）")
     sp.add_argument("--calib-dataset", default="wikitext2:train")
     sp.add_argument("--calib-chars", type=int, default=200_000)
     sp.add_argument("--save", default="outputs/awq_model")
     sp.add_argument("--out", default=None)
     sp.set_defaults(fn=cmd_quant_awq)
 
-    sp = sub.add_parser("speed", help="前向/生成吞吐基准")
+    sp = sub.add_parser("speed", help="分别测量前向计算和生成的吞吐量")
     add_model_args(sp)
     sp.add_argument("--seqlen", type=int, default=1024)
     sp.add_argument("--out", default=None)
     sp.set_defaults(fn=cmd_speed)
 
-    sp = sub.add_parser("report", help="聚合 results/*.json 出对照表")
+    sp = sub.add_parser("report", help="把实验目录里的 JSON 记录汇总成对照表")
     sp.add_argument("--results-dir", default="results")
     sp.add_argument("--out", default="results/table.md")
     sp.add_argument("--plot", action="store_true")
     sp.set_defaults(fn=cmd_report)
 
-    sp = sub.add_parser("loss-report", help="V2: 逐层压缩损失菜单（统一货币）")
+    sp = sub.add_parser("loss-report", help="逐层估计不同剪枝和量化设置的损失")
     add_model_args(sp); add_eval_args(sp)
     sp.add_argument("--calib-dataset", default="wikitext2:train")
     sp.add_argument("--calib-size", type=int, default=16)
     sp.add_argument("--chunk", type=int, default=0,
-                    help="每块处理的层数（控内存；0=全量）")
+                    help="每批处理的层数。内存不足时可调小，默认 0 表示一次处理所有层")
     sp.add_argument("--quant-impl", default="rtn", choices=["rtn", "gptq"])
     sp.add_argument("--prune-mode", default="static", choices=["static", "dynamic"])
     sp.add_argument("--out", default=None)
     sp.set_defaults(fn=cmd_loss_report)
 
-    sp = sub.add_parser("allocate", help="V2: 预算分配（dp/greedy/uniform:OPT）")
+    sp = sub.add_parser("allocate", help="按目标平均位宽为每层选择压缩方案")
     sp.add_argument("--losses", required=True, help="loss-report 产出的 JSON")
     sp.add_argument("--target-bits", type=float, default=2.5)
     sp.add_argument("--granularity", type=float, default=0.25)
     sp.add_argument("--strategy", default="dp",
-                    help="dp | greedy | uniform:<选项名，如 w4g128>")
-    sp.add_argument("--plot", action="store_true", help="输出逐层分配地图")
+                    help="dp（默认）、greedy 或固定配置，例如 uniform:w4g128")
+    sp.add_argument("--plot", action="store_true", help="绘制每层的压缩配置")
     sp.add_argument("--out", default=None)
     sp.set_defaults(fn=cmd_allocate)
 
-    sp = sub.add_parser("apply-alloc", help="V2: 应用分配方案并评测 PPL（预测 vs 实际闭环）")
+    sp = sub.add_parser("apply-alloc", help="应用逐层配置并测量压缩后的 PPL")
     add_model_args(sp); add_eval_args(sp)
     sp.add_argument("--alloc", required=True, help="allocate 产出的 JSON")
     sp.add_argument("--calib-dataset", default="wikitext2:train")
     sp.add_argument("--calib-size", type=int, default=16)
     sp.add_argument("--chunk", type=int, default=0)
     sp.add_argument("--percdamp", type=float, default=0.01)
-    sp.add_argument("--save", default=None, help="保存压缩模型+manifest（供下游 MMLU 等评测）")
+    sp.add_argument("--save", default=None, help="保存压缩后的模型和配置清单")
     sp.add_argument("--out", default=None)
     sp.set_defaults(fn=cmd_apply_alloc)
 
-    sp = sub.add_parser("smooth-alpha", help="V2.1: SmoothQuant W8A8 α 网格搜索")
+    sp = sub.add_parser("smooth-alpha", help="比较 SmoothQuant W8A8 在不同 α 下的误差")
     add_model_args(sp)
     sp.add_argument("--calib-dataset", default="wikitext2:train")
-    sp.add_argument("--seqlen", type=int, default=2048)
+    sp.add_argument("--seqlen", type=int, default=2048, help="每个窗口的 token 数（默认 2048）")
     sp.add_argument("--batch-size", type=int, default=8)
     sp.add_argument("--calib-size", type=int, default=8)
     sp.add_argument("--alphas", type=float, nargs="*",
@@ -573,7 +574,7 @@ def main(argv=None):
     sp.add_argument("--out", default=None)
     sp.set_defaults(fn=cmd_smooth_alpha)
 
-    sp = sub.add_parser("spec-bench", help="V2.1: 投机解码基准（精确性+加速）")
+    sp = sub.add_parser("spec-bench", help="比较投机解码和贪心解码的输出与耗时")
     sp.add_argument("--model", required=True, help="target 模型")
     sp.add_argument("--draft", required=True, help="draft 模型")
     sp.add_argument("--device", default="auto"); sp.add_argument("--dtype", default="auto")
@@ -583,13 +584,13 @@ def main(argv=None):
     sp.add_argument("--out", default=None)
     sp.set_defaults(fn=cmd_spec_bench)
 
-    sp = sub.add_parser("eval-mmlu", help="V2.1: MMLU-mini 似然评测")
+    sp = sub.add_parser("eval-mmlu", help="按选项的似然评测 MMLU 子集")
     add_model_args(sp)
     sp.add_argument("--n", type=int, default=500)
     sp.add_argument("--out", default=None)
     sp.set_defaults(fn=cmd_eval_mmlu)
 
-    sp = sub.add_parser("report-card", help="V2.1: 生成压缩报告卡（Markdown）")
+    sp = sub.add_parser("report-card", help="按模型名筛选记录，生成 Markdown 报告")
     sp.add_argument("--model-key", required=True, help="模型名子串，如 0.5B")
     sp.add_argument("--results-dir", default="results")
     sp.add_argument("--out", default=None)

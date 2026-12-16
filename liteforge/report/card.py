@@ -30,11 +30,11 @@ def build_report_card(model_key: str, results_dir: str = "results",
     recs = [r for r in collect_all(results_dir)
             if model_key in str(r.get("model", ""))]
     if not recs:
-        raise ValueError(f"results 下没有匹配 {model_key} 的记录")
+        raise ValueError(f"{results_dir} 下没有模型名包含 {model_key} 的记录")
 
-    lines = [f"# LiteForge 压缩报告卡 — {model_key}", "",
-             f"> 自动生成于 {len(recs)} 条实验记录；全部数字可由仓库脚本一键复现。"
-             f"口径：剪枝/伪量化为方法学质量（稠密推理），部署速度单独由 vLLM 实测。",
+    lines = [f"# {model_key} 压缩实验", "",
+             f"共匹配到 {len(recs)} 条实验记录。"
+             f"PPL 越低越好。剪枝和伪量化仍使用稠密张量，推理速度需要另测。",
              ""]
 
     # ---- V1：压缩对照表
@@ -50,7 +50,7 @@ def build_report_card(model_key: str, results_dir: str = "results",
                 or (f"W{p['bits']}/g{p['group_size']}" if "bits" in p else "")
             rows.append((tag, extra, m["ppl"]))
     if rows:
-        lines += ["## 一、压缩-质量对照（WikiText-2 PPL）", "",
+        lines += ["## 剪枝与量化前后的困惑度", "",
                   "| 方法 | 设置 | PPL ↓ |", "|---|---|---|"]
         lines += [f"| {t} | {e or '-'} | {_fmt(p)} |" for t, e, p in rows]
         lines.append("")
@@ -59,7 +59,7 @@ def build_report_card(model_key: str, results_dir: str = "results",
     allocs = [r for r in recs if r.get("task") == "allocate"]
     applies = [r for r in recs if r.get("task") == "apply-alloc"]
     if allocs:
-        lines += ["## 二、预算分配（V2）", ""]
+        lines += ["## 逐层位宽分配", ""]
         for a in allocs:
             p, m = a.get("params", {}), a.get("metrics", {})
             lines.append(f"- {a.get('strategy')} @ target {p.get('target_bits')} bit："
@@ -68,7 +68,7 @@ def build_report_card(model_key: str, results_dir: str = "results",
                          f"分布 {m.get('distribution')}")
         lines.append("")
     if applies:
-        lines += ["### 预测 vs 实际（损失模型的可信度）", "",
+        lines += ["## 估计损失与实测困惑度", "",
                   "| 方案 | 预测损失 | 实际 PPL |", "|---|---|---|"]
         for r in applies:
             p, m = r.get("params", {}), r.get("metrics", {})
@@ -77,9 +77,9 @@ def build_report_card(model_key: str, results_dir: str = "results",
         lines.append("")
 
     # ---- SmoothQuant / 投机解码 / 下游
-    for task, title in (("smooth-alpha", "三、SmoothQuant W8A8 α 扫描"),
-                        ("spec-bench", "四、投机解码"),
-                        ("eval-mmlu", "五、MMLU-mini 下游")):
+    for task, title in (("smooth-alpha", "SmoothQuant W8A8 的 α 取值"),
+                        ("spec-bench", "投机解码"),
+                        ("eval-mmlu", "MMLU 子集评测")):
         rs = [r for r in recs if r.get("task") == task]
         if rs:
             lines += [f"## {title}", "", "```json",

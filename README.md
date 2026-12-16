@@ -2,7 +2,7 @@
 
 [![tests](https://github.com/Yummybiu/liteforge/actions/workflows/tests.yml/badge.svg)](https://github.com/Yummybiu/liteforge/actions/workflows/tests.yml)
 
-这里放的是用 PyTorch 做的语言模型剪枝和量化实验。几种方法共用同一套[困惑度评测代码](liteforge/eval/perplexity.py)，可以直接在相同的输入上比较。
+这组实验在 Qwen2.5 上比较了两种剪枝方法（Wanda、OBC）和两种 4 bit 量化方法（RTN、GPTQ）。四种方法都用 PyTorch 实现，评测时共用同一套[困惑度计算代码](liteforge/eval/perplexity.py)。
 
 ## 跑一次 4 bit 量化
 
@@ -30,7 +30,7 @@ python -m liteforge.cli quant-rtn --model Qwen/Qwen2.5-0.5B --bits 4 --group-siz
 | 1.5B | [9.26](results/20260903_013237_dense.json) | [10.37](results/20260903_013514_rtn_w4.json) | [9.91](results/20260903_055219_gptq_scratch.json) | [13.34](results/20260903_013427_prune_wanda.json) | [11.67](results/20260903_235142_prune_obc.json) |
 | 3B | [8.01](results/20260903_014830_dense.json) | [9.00](results/20260903_015035_rtn_w4.json) | [8.34](results/20260904_043334_gptq_scratch.json) | [10.89](results/20260903_014952_prune_wanda.json) | [9.81](results/20260904_030015_prune_obc.json) |
 
-三组实验都在一张 RTX A5000 上跑了 32 个互不重叠的窗口，每窗 2,048 个 token，共计 65,504 次预测。RTN 和 GPTQ 都按 128 个权重一组做 4 bit 量化。Wanda 和 OBC 都剪掉 50% 的权重，采用非结构化稀疏。
+每次评测都在一张 RTX A5000 上跑了 32 个互不重叠的窗口，每窗 2,048 个 token，共计 65,504 次预测。RTN 和 GPTQ 都按 128 个权重一组做 4 bit 量化。Wanda 和 OBC 都剪掉 50% 的权重，采用非结构化稀疏。
 
 这里量化后会还原成浮点权重，剪枝也只在稠密张量里置零。显存占用和推理速度需要用实际的推理后端另测。
 
@@ -38,7 +38,13 @@ python -m liteforge.cli quant-rtn --model Qwen/Qwen2.5-0.5B --bits 4 --group-siz
 
 ### 关于 OBC 的两份记录
 
-[results](results/) 里有两次 0.5B 的 OBC 实验，区别在于什么时候选掩码。先固定整层掩码再补偿时，PPL 是 [54.16](results/20260903_023627_prune_obc.json)。改成每处理一块都用更新后的权重重新打分，得到表里的 [17.52](results/20260903_233326_prune_obc.json)。对应的[实现](liteforge/prune/obc.py)和[运行参数](scripts/run_deep_batch.sh)都在仓库里。
+[results](results/) 里有两次 0.5B 的 OBC 实验，区别在于什么时候选掩码。先固定整层掩码再补偿时，PPL 是 [54.16](results/20260903_023627_prune_obc.json)。改成每处理一块都用更新后的权重重新打分，得到表里的 [17.52](results/20260903_233326_prune_obc.json)。可以对照[掩码更新代码](liteforge/prune/obc.py)和[运行参数](scripts/run_deep_batch.sh)看这两次的区别。
+
+要把同一规模的运行记录放在一起看，可以直接从本地 JSON 生成一份报告。
+
+```bash
+python -m liteforge.cli report-card --model-key 0.5B --out report-0.5B.md
+```
 
 ## 测试
 
