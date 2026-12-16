@@ -1,16 +1,4 @@
-"""RTN（Round-To-Nearest）伪量化：从零实现，可在 CPU/GPU 上直接跑。
-
-为什么值得自己写：
-- RTN 是一切现代量化方法（GPTQ/AWQ/SmoothQuant）的基线，面试常被要求
-  现场推导 scale/zero-point 的计算——这里就是可运行的参考实现；
-- 伪量化（quantize→dequantize 回浮点）不需要反量化内核即可评估量化对
-  质量的影响；真实加速需要整数内核（GPTQ/AWQ 打包格式 + 推理引擎），见 wrappers。
-
-支持：
-- 对称（symmetric）：只用 scale，常配 per-output-channel；
-- 非对称（asymmetric）：scale + zero-point，常配 group-wise（如 group_size=128）；
-- group_size=0 表示按输出通道（per-column of W^T，即 W 的每一行）分组。
-"""
+"""RTN 分组伪量化。支持对称和非对称映射，group_size=0 表示按输出通道分组。"""
 
 import logging
 import time

@@ -24,3 +24,8 @@ data/*.txt
 .vscode/
 .DS_Store
 Thumbs.db
+
+
+# Local experiment logs and plans
+*.log
+docs/TOKEN_CAMPAIGN.md

@@ -1,12 +1,4 @@
-"""困惑度评测：非重叠滑窗（标准 GPT 系 PPL 协议），从零实现。
-
-协议说明（面试常考点）：
-- 文本拼接后切成互不重叠的 block（默认 2048），每个 block 内
-  用前 n-1 个 token 预测后 n-1 个 token，交叉熵按全部预测 token 求均值；
-- PPL = exp(mean NLL)。所有 block 的 token 权重相同；
-- 与 HF 官方 perplexity 指南和 lm-eval-harness 的 wikitext PPL 口径一致
-  （滑动重叠窗口版本是变体，见 TODO）。
-"""
+"""按不重叠窗口计算 token 困惑度。每个窗口的首个位置不计入预测数。"""
 
 import math
 from dataclasses import dataclass

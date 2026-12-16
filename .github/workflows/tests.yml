@@ -16,6 +16,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+      - name: Verify published PPL table
+        run: python scripts/check_results.py
       - name: Install CPU torch + deps
         run: |
           pip install torch --index-url https://download.pytorch.org/whl/cpu

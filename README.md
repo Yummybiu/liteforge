@@ -1,162 +1,70 @@
 # LiteForge
 
-[![tests](https://github.com/Yummybiu/liteforge/actions/workflows/tests.yml/badge.svg)](https://github.com/Yummybiu/liteforge/actions/workflows/tests.yml)
-![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![License](https://img.shields.io/badge/license-MIT-green)
-![GPU](https://img.shields.io/badge/verified-RTX%20A5000%20%7C%20Qwen2.5--0.5B%2F1.5B%2F3B-orange)
+[![tests](https://github.com/Yummybiu/liteforge/actions/workflows/tests.yml/badge.svg)](https://github.com/Yummybiu/liteforge/actions/workflows/tests.yml) · [实验记录](results/) · [算法实现](liteforge/) · [运行示例](examples/) · [English overview](#english-overview)
 
-**LLM 压缩-评测-部署一站式工具箱：剪枝 / 量化 / 困惑度评测 / 部署基准，附带完整真实实验数据。**
+**同样把权重量化到 4 位，误差补偿能挽回多少语言建模质量？** LiteForge 用 PyTorch 实现剪枝、量化和困惑度评测，在相同的输入窗口上比较压缩方法。
 
-![LiteForge trade-off](docs/assets/hero.png)
+在 Qwen2.5-3B 上，4 位 RTN 的困惑度为 **9.00**，GPTQ 为 **8.34**，原模型为 **8.01**。GPTQ 在量化一列后，用校准数据估计该误差对输出的影响，再更新还没有量化的权重。
 
-它回答一个具体的问题：*把一个开源 LLM 压下去，质量掉多少？部署能快多少？*
-—— 不做 RAG demo，不做微调套壳，只做一条从算法到系统的完整 trade-off 证据链。
+## Qwen2.5 对照实验
 
-**六步上手**：[examples/](examples/README.md)（PPL → 剪枝 → 量化 → 预算分配 → W8A8 → 投机解码）；
-版本历史见 [CHANGELOG.md](CHANGELOG.md)；与第三方实现的交叉验证清单见
-[scripts/CROSSCHECK.md](scripts/CROSSCHECK.md)。
+每个数字都链接到对应的 JSON。困惑度（PPL）越低越好。两列量化实验均按 128 个权重分组，两列剪枝实验均为 50% 非结构化剪枝。
 
-## V2.1 实测结果（2026-09-05）
+| 模型 | 原模型 | RTN W4 | GPTQ W4 | Wanda | OBC 动态掩码 |
+|:--|--:|--:|--:|--:|--:|
+| 0.5B | [13.21](results/20260903_011442_dense.json) | [15.69](results/20260903_011818_rtn_w4.json) | [14.13](results/20260903_022916_gptq_scratch.json) | [25.52](results/20260903_011651_prune_wanda.json) | [17.52](results/20260903_233326_prune_obc.json) |
+| 1.5B | [9.26](results/20260903_013237_dense.json) | [10.37](results/20260903_013514_rtn_w4.json) | [9.91](results/20260903_055219_gptq_scratch.json) | [13.34](results/20260903_013427_prune_wanda.json) | [11.67](results/20260903_235142_prune_obc.json) |
+| 3B | [8.01](results/20260903_014830_dense.json) | [9.00](results/20260903_015035_rtn_w4.json) | [8.34](results/20260904_043334_gptq_scratch.json) | [10.89](results/20260903_014952_prune_wanda.json) | [9.81](results/20260904_030015_prune_obc.json) |
 
-| 实验 | 结果 | 说明 |
-|---|---|---|
-| SmoothQuant W8A8 α 扫描 | 最优 **α=0.7**（两模型一致），无平滑→最优 **3.65×/3.98×** | 蒙特卡洛损失口径；文献常用 0.5，搜索曲线本身就是答案 |
-| 投机解码（1.5B←0.5B, k=4） | bf16: α=0.899, tok/fwd=4.57, 1.41×；**fp32: exact=True, 1.96×** | tok/fwd = α·k+1 与理论吻合；bf16 位级差异会翻转近平局 argmax（定理成立，浮点有现实） |
-| 投机解码 k=8 | 加速 0.97×<1 | 无 KV cache 被每前向固定开销支配——诚实口径，不冒充部署数据 |
-| MMLU-mini（dense 基线） | 0.5B=**47.6%** / 1.5B=**57.2%** | 似然打分口径；压缩模型的下游对照锚点 |
-| **预算分配 @2.75bit** | DP: 68 层 W2+91 层 W3+9 层 W4（0.5B）| 精确 DP 逐层"剪/量化/保留"方案，分配地图见 results/ |
-| **损失模型预测力** | **Spearman ρ=1.000**（0.5B n=6 / 1.5B n=6） | 排序完美迁移（跨方法族），幅度不迁移——误差复合机理见 decision_log D21 |
-| 预算下限发现 | ≤2.75bit 时 RTN 族菜单全体崩溃（651~48万 PPL） | "分配救不了低于方法族地板的预算"；低比特菜单应换 GPTQ 口径 |
+WikiText-2 测试集，32 个互不重叠的 2,048 token 窗口，每窗预测 2,047 个 token，共计 65,504 次预测。硬件为单卡 RTX A5000。剪枝在稠密权重上置零，量化后反量化回浮点进行评估。上述指标衡量语言建模质量，部署显存和吞吐需要另行实测。
 
-> **V2（进行中）：压缩预算该花在哪？** —— 剪枝与量化在同一损失货币下计价
-> （`L = tr(ΔW·H·ΔWᵀ)`），逐层菜单化后用**精确 DP** 在任意平均比特预算下求最优
-> "剪/量化/保留"组合，与贪心/均匀策略消融对照。设计文档：
-> [docs/V2_PLAN.md](docs/V2_PLAN.md) · 相关工作定位：[docs/papers.md](docs/papers.md)
-> · 总架构与 JD 覆盖矩阵：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
->
-> **V2.1 加厚**：**SmoothQuant W8A8**（从零：等价变换 + α 网格搜索，蒙特卡洛损失口径）、
-> **投机解码**（从零：draft-target 贪心验证，单测证明输出与 target 逐步一致的精确性定理）、
-> **MMLU-mini 似然评测**（lm-eval 口径）与**压缩报告卡**（一文件展示全部证据）。
->
-> ```bash
-> python -m liteforge.cli loss-report --model <model> --chunk 6     # 逐层损失菜单
-> python -m liteforge.cli allocate --losses losses.json --target-bits 2.5 --strategy dp --plot
-> python -m liteforge.cli apply-alloc --model <model> --alloc alloc.json   # 应用+PPL验证闭环
-> python -m liteforge.cli smooth-alpha --model <model>              # W8A8 α 扫描
-> python -m liteforge.cli spec-bench --model <大> --draft <小> --k 4  # 投机解码
-> python -m liteforge.cli eval-mmlu --model <model> --n 500         # 下游评测
-> python -m liteforge.cli report-card --model-key 0.5B              # 一文件报告卡
-> ```
+![不同模型规模下的剪枝与量化对照](docs/assets/fig_scale.png)
 
-它回答一个具体的问题：*把一个开源 LLM 压下去，质量掉多少？部署能快多少？*
-—— 不做 RAG demo，不做微调套壳，只做一条从算法到系统的完整 trade-off 证据链。
+## 先在 CPU 上检查
 
-## 仓库自带的真实实验数据（可一键复现）
-
-Qwen2.5-0.5B / 1.5B / 3B，WikiText-2 困惑度（2048-token 非重叠窗口，32 块 ≈ 65K tokens），
-单卡 RTX A5000，bf16，16 组实验全部由本仓库 CLI 产出（记录见 `results/*.json`）：
-
-| 模型 | 方法 | 稀疏度/位宽 | PPL↓ | vs dense |
-|---|---|---|---|---|
-| Qwen2.5-0.5B | dense (fp16) | - | **13.21** | - |
-| | Wanda | 25% | 13.72 | +0.51 |
-| | Wanda | 50% | 25.52 | +12.32 |
-| | Wanda | 50% (2:4) | 70.14 | +56.93 |
-| | Wanda | 60% | 76.71 | +63.50 |
-| | Magnitude | 50% | 485.58 | +472.38 |
-| | OBC 静态掩码 | 50% | 54.16 | +40.95 |
-| | **OBC 动态重评分** | 50% | **17.52** | +4.31 |
-| | RTN | W8 g128 | 13.22 | ≈无损 |
-| | RTN | W4 g128 | 15.69 | +2.48 |
-| | RTN | W4 per-ch | 23.99 | +10.78 |
-| | RTN | W3 g128 | 51.37 | +38.17 |
-| | GPTQ（自研） | W4 g128 | 14.13 | +0.92 |
-| Qwen2.5-1.5B | dense (fp16) | - | **9.26** | - |
-| | Wanda | 50% | 13.34 | +4.08 |
-| | OBC 静态 | 50% | 13.73 | +4.47 |
-| | **OBC 动态** | 50% | **11.67** | +2.41 |
-| | RTN | W4 g128 | 10.37 | +1.11 |
-| | GPTQ（自研） | W4 g128 | 9.91 | +0.65 |
-| Qwen2.5-3B | dense (fp16) | - | **8.01** | - |
-| | Wanda | 50% | 10.89 | +2.88 |
-| | **OBC 动态** | 50% | **9.81** | +1.80 |
-| | RTN | W4 g128 | 9.00 | +0.99 |
-| | **GPTQ（自研）** | W4 g128 | **8.34** | +0.33 |
-
-### 四个可直接讲的核心发现
-
-1. **激活感知是剪枝的生死线**：同样 50% 稀疏度，Wanda（PPL 25.5）与幅度剪枝
-  （PPL 485.6）相差 **19 倍**——不看激活分布的剪枝在小模型上等于摧毁模型。
-2. **误差补偿 + 块级动态重评分是剪枝的最优解（三点曲线全胜）**：自研 OBC 的
-  演化三部曲——静态预选掩码崩塌（54.16，"互相保护的列簇被集体删除"），
-  SparseGPT 忠实版块级动态重评分在 0.5B/1.5B/3B 全部反超 Wanda
-  （**17.52 / 11.67 / 9.81** vs 25.52 / 13.34 / 10.89）。高稀疏度下，删谁的决定
-  必须跟着补偿动态走。
-3. **量化分组粒度决定质量，误差反馈白赚一个点**：同为 W4，g128（15.69）比
-   per-channel（23.99）好 8.3 个 PPL；自研 GPTQ 在 RTN 之上三点全线再赚
-   （14.13/9.91/**8.34** vs 15.69/10.37/9.00）——3B 上 W4 距 fp16 无损仅 0.33。
-4. **模型越大越耐压（三点曲线）**：50% 剪枝的 PPL 代价，0.5B → 1.5B → 3B
-  为 +12.3 → +4.1 → +2.9（Wanda）；RTN W4 为 +2.5 → +1.1 → +1.0。
-
-> 口径纪律：剪枝模型的 PPL 是**稠密权重置零**口径（方法学质量损失，同 Wanda
-> 论文协议），不声称速度收益；部署加速口径见 `deploy/vllm_bench.py`（GPTQ/AWQ
-> 整数内核 + vLLM 实测）。`生成 tok/s` 列为 HF `generate` 未批处理口径，
-> 受 Windows WDDM 同步开销影响，不代表部署吞吐。
-
-## 快速开始
+只需 Python 3.10+ 即可读取原始记录，检查表中 15 个结果的模型、方法、压缩参数、预测数量与 PPL。此命令不下载模型。
 
 ```bash
-# 环境：Python ≥3.10，torch ≥2.1（GPU 推荐）
-pip install -e .
-
-# 模型与评测数据（国内走 hf-mirror）
-export HF_ENDPOINT=https://hf-mirror.com
-bash scripts/download_models.sh 0.5B
-
-# 一键冒烟：dense → Wanda 50% → Magnitude → RTN W4/W8 → 汇总表 + trade-off 图
-bash scripts/run_smoke.sh
+git clone https://github.com/Yummybiu/liteforge.git
+cd liteforge
+python scripts/check_results.py
 ```
 
-单测（离线，10 秒）：
+安装依赖后可以用微型模型运行离线单元测试。
 
 ```bash
-pip install pytest && python -m pytest tests/ -q   # 12 passed
+python -m pip install -e ".[dev]"
+python -m pytest tests -q
 ```
 
-## 功能矩阵
+## 运行一次对照
 
-| 模块 | 内容 | 依赖 |
-|---|---|---|
-| `prune/` | Magnitude、**Wanda 从零实现**（激活感知打分 + 2:4 半结构化）；`BasePruner` 可插拔接口 | 核心依赖 |
-| `quant/` | **RTN 伪量化从零实现**（对称/非对称/分组，可 restore）；GPTQ/AWQ 薄封装 | 可选 |
-| `eval/` | 困惑度（非重叠滑窗协议）、前向/生成吞吐 | 核心依赖 |
-| `deploy/` | vLLM OpenAI 兼容端点压测（TTFT / decode 吞吐 / 成功率），仅标准库 | 可选 |
-| `report/` | 统一 JSON schema 聚合 → Markdown/CSV 对照表 + 等效比特 trade-off 图 | matplotlib 可选 |
-| `tests/` | 12 个离线单测（微型 Llama + mock tokenizer） | pytest |
+以下命令需要下载 Qwen2.5-0.5B 和 WikiText-2。先用两个窗口检查流程。要与上表比较，将两条命令的 `--max-blocks` 都改为 32。实际结果可能受模型版本与计算精度影响。
 
-## 架构
-
-```
-cli.py ─┬─ prune/ ──┐                       ┌─ results/*.json（统一 schema）
-        ├─ quant/ ──┼─ data/text.py ────────┤
-        ├─ eval/ ───┘  (wikitext2/分块/校准)  └─ report/ ─► table.md + tradeoff.png
-        └─ deploy/vllm_bench.py（在部署机运行）
+```bash
+python -m pip install -e ".[eval,plot]"
+python -m liteforge.cli eval-ppl --model Qwen/Qwen2.5-0.5B --batch-size 1 --max-blocks 2
+python -m liteforge.cli quant-rtn --model Qwen/Qwen2.5-0.5B --bits 4 --group-size 128 --batch-size 1 --max-blocks 2 --eval
 ```
 
-## 文档
+[RTN 与 GPTQ 示例](examples/03_quantization_gptq.py)展示如何在校准后比较量化方法。[剪枝示例](examples/02_pruning_wanda.py)比较 Wanda 与幅度剪枝。
 
-- [docs/EXPERIMENT_PLAN.md](docs/EXPERIMENT_PLAN.md)：完整实验矩阵（0.5B/1.5B/3B/7B × 全方法）与口径纪律
-- [docs/DESIGN.md](docs/DESIGN.md)：架构与设计决策（含诚实清单）
-- [docs/decision_log.md](docs/decision_log.md)：每个"为什么这么做"
+## 值得复查的两次实验
 
-## Roadmap
+- **何时决定删掉哪些权重？** 在 0.5B 上，先固定整层掩码再逐列补偿，PPL 为 [54.16](results/20260903_023627_prune_obc.json)。每处理一块就根据已补偿的权重重新打分，PPL 为 [17.52](results/20260903_233326_prune_obc.json)。见 [OBC 实现](liteforge/prune/obc.py)和[批处理配置](scripts/run_deep_batch.sh)。
+- **投机解码的输出是否一致？** 同一组草稿与目标模型在 k=4 时，[一次 BF16 运行](results/spec_qwen15b_k4.json)与逐步贪心输出有差异，[FP32 运行](results/spec_qwen15b_k4_fp32.json)一致。当前实现没有使用 KV 缓存，这些单次计时不能代表服务吞吐。
 
-- [x] Wanda / Magnitude / RTN / 滑窗 PPL / 冒烟实验（本仓库自带数据）
-- [ ] GPTQ / AWQ 真实打包量化 + vLLM 端到端吞吐实测（`quant/wrappers.py` 已就绪）
-- [ ] MMLU 子集评测（lm-eval 接入）
-- [ ] 剪枝+量化组合实验（GPTQ W4 → +2:4）
-- [ ] 3B/7B 扩展与博客《我压了两个 Qwen》
+## 代码导览
 
-## License
+| 任务 | 实现 |
+|---|---|
+| 剪枝与权重量化 | [Wanda](liteforge/prune/wanda.py) · [OBC](liteforge/prune/obc.py) · [RTN](liteforge/quant/rtn.py) · [GPTQ](liteforge/quant/gptq.py) |
+| 校准与位宽预算 | [Hessian 统计](liteforge/utils/hessian.py) · [逐层损失](liteforge/lossmeter.py) · [动态规划](liteforge/allocate.py) |
+| 评估与解码 | [PPL](liteforge/eval/perplexity.py) · [MMLU 子集](liteforge/eval/mmlu.py) · [投机解码](liteforge/speculative.py) |
+| 更多说明 | [架构](docs/ARCHITECTURE.md) · [设计记录](docs/decision_log.md) · [参考工作](docs/papers.md) · [贡献指南](CONTRIBUTING.md) |
 
-MIT
+## English overview
+
+LiteForge compares post-training weight quantization and pruning on Qwen2.5. Each table entry links to a run record. Run `python scripts/check_results.py` to verify the reported comparisons offline. The table measures token-level perplexity with simulated compression. Serving latency and memory usage require separate benchmarks.
+
+[MIT License](LICENSE)
